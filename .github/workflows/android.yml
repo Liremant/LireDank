@@ -157,10 +157,11 @@ jobs:
             echo "**LireDank v${{ steps.version.outputs.version }}** ([commit](https://github.com/${{ github.repository }}/commit/${{ github.sha }}))"
             echo
             echo "### What's new"
-            git log --pretty=format:'- %s ([%h](https://github.com/${{ github.repository }}/commit/%H))' "$range" --grep='^feat\|^fix\|^perf' -E | head -30
+            # ERE alternation is `|`, not `\|` (that matched nothing, so What's new was always empty)
+            git log --pretty=format:'- %s ([%h](https://github.com/${{ github.repository }}/commit/%H))' "$range" -E --grep='^(feat|fix|perf)' | head -30
             echo
             echo "### Fixes"
-            git log --pretty=format:'- %s ([%h](https://github.com/${{ github.repository }}/commit/%H))' "$range" --grep='^fix' -E | head -20
+            git log --pretty=format:'- %s ([%h](https://github.com/${{ github.repository }}/commit/%H))' "$range" -E --grep='^fix' | head -20
             echo
             echo "APKs:"
             echo "- \`LireDank-release-arm64-v8a.apk\` — modern 64-bit phones (recommended)"

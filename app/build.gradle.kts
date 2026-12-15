@@ -33,8 +33,8 @@ android {
         applicationId = "com.liredank.app"
         minSdk = 30
         targetSdk = 36
-        versionCode = 40053
-        versionName = "4.0.53"
+        versionCode = 40054
+        versionName = "4.0.54"
     }
 
     androidResources { generateLocaleConfig = true }

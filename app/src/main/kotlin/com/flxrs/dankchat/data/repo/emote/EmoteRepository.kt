@@ -20,7 +20,6 @@ import com.flxrs.dankchat.data.api.helix.dto.UserEmoteDto
 import com.flxrs.dankchat.data.api.seventv.SevenTVApiClient
 import com.flxrs.dankchat.data.api.seventv.SevenTVUserDetails
 import com.flxrs.dankchat.data.api.seventv.dto.SevenTVEmoteDto
-import com.flxrs.dankchat.data.api.seventv.dto.SevenTVEmoteFileDto
 import com.flxrs.dankchat.data.api.seventv.dto.SevenTVEmoteSetDto
 import com.flxrs.dankchat.data.api.seventv.dto.SevenTVEmoteSetFlags
 import com.flxrs.dankchat.data.api.seventv.dto.SevenTVUserConnection
@@ -72,6 +71,7 @@ class EmoteRepository(
     private val chatSettingsDataStore: ChatSettingsDataStore,
     private val channelRepository: ChannelRepository,
     private val sevenTVCosmeticsRepository: SevenTVCosmeticsRepository,
+    private val sevenTVPersonalEmotesRepository: SevenTVPersonalEmotesRepository,
     private val homiesBadgesRepository: HomiesBadgesRepository,
     private val sevenTVApiClient: SevenTVApiClient,
     private val dispatchersProvider: DispatchersProvider,
@@ -232,10 +232,16 @@ class EmoteRepository(
         return map
     }
 
-    /** Personal emotes resolve only for the account that owns them, other authors fall back to the shared map. */
+    /** Personal emotes resolve for the account that owns them: our own watched set, or a cached set per author. */
     private fun personalEmotesFor(authorId: UserId?): Map<String, GenericEmote> {
-        val personal = personalEmotes.value
-        if (authorId == null || authorId != personalEmotesUserId.value || personal.isEmpty()) return emptyMap()
+        if (authorId == null) return emptyMap()
+        val personal =
+            if (authorId == personalEmotesUserId.value) {
+                personalEmotes.value
+            } else {
+                sevenTVPersonalEmotesRepository.getCached(authorId).orEmpty()
+            }
+        if (personal.isEmpty()) return emptyMap()
         return personal.associateBy { it.code }
     }
 
@@ -749,8 +755,9 @@ class EmoteRepository(
     /** Live updates for the personal set arrive through the 7TV event api, wired up by [DataRepository]. */
     internal var onPersonalEmoteSetResolved: (suspend (String) -> Unit)? = null
 
-    /** The account's personal emote list, observed to re-parse already rendered messages when it changes. */
-    val personalEmoteList: Flow<List<GenericEmote>> get() = personalEmotes
+    /** The account's personal emote list plus any change to a cached sender set, observed to re-parse messages. */
+    val personalEmoteList: Flow<List<GenericEmote>>
+        get() = combine(personalEmotes, sevenTVPersonalEmotesRepository.version) { own, _ -> own }
 
     /** The signed-in account's personal 7TV set, so live emote_set.update events can be matched to it. */
     fun getPersonalSevenTVEmoteSetId(): String? = sevenTvPersonalEmoteSetId.value
@@ -766,19 +773,14 @@ class EmoteRepository(
             current.values.filter { it.id == change.id }.forEach { current.remove(it.code) }
         }
         event.added.forEach { dto ->
-            val emote = parseSevenTVEmote(dto, personalEmoteType(dto)) ?: return@forEach
+            val emote = parseSevenTVEmote(dto, personalSevenTVEmoteType(dto)) ?: return@forEach
             current.values.filter { it.id == emote.id }.forEach { current.remove(it.code) }
             current[emote.code] = emote
         }
         personalEmotes.value = current.values.toList()
     }
 
-    private fun SevenTVEmoteSetDto.toPersonalEmotes(): List<GenericEmote> = emotes.orEmpty().mapNotNull { emote -> parseSevenTVEmote(emote, personalEmoteType(emote)) }
-
-    private fun personalEmoteType(emote: SevenTVEmoteDto) = EmoteType.PersonalSevenTVEmote(
-        creator = emote.data?.owner?.displayName,
-        baseName = emote.data?.baseName?.takeIf { emote.name != it },
-    )
+    private fun SevenTVEmoteSetDto.toPersonalEmotes(): List<GenericEmote> = emotes.orEmpty().mapNotNull { emote -> parseSevenTVEmote(emote, personalSevenTVEmoteType(emote)) }
 
     suspend fun clearSevenTVPersonalEmotes() {
         personalEmotes.value = emptyList()
@@ -1259,37 +1261,6 @@ class EmoteRepository(
             }
         return GenericEmote(name, url.withLeadingHttps, lowResUrl.withLeadingHttps, "$id", scale, type)
     }
-
-    private fun parseSevenTVEmote(
-        emote: SevenTVEmoteDto,
-        type: EmoteType,
-    ): GenericEmote? {
-        val data = emote.data ?: return null
-        if (data.isTwitchDisallowed) {
-            return null
-        }
-
-        val base = "${data.host.url}/".withLeadingHttps
-        val urls =
-            data.host.files
-                .filter { it.format == "WEBP" }
-                .associate {
-                    val size = it.name.substringBeforeLast('.')
-                    size to it.emoteUrlWithFallback(base)
-                }
-
-        return GenericEmote(
-            code = emote.name,
-            url = urls["4x"] ?: return null,
-            lowResUrl = urls["2x"] ?: urls["1x"] ?: return null,
-            id = emote.id,
-            scale = 1,
-            emoteType = type,
-            isOverlayEmote = emote.isZeroWidth,
-        )
-    }
-
-    private fun SevenTVEmoteFileDto.emoteUrlWithFallback(base: String): String = "$base$name"
 
     private suspend fun List<SevenTVEmoteDto>.filterUnlistedIfEnabled(): List<SevenTVEmoteDto> = when {
         chatSettingsDataStore.settings.first().allowUnlistedSevenTvEmotes -> this

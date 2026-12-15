@@ -11,6 +11,7 @@ import com.flxrs.dankchat.data.auth.AuthDataStore
 import com.flxrs.dankchat.data.chat.ChatItem
 import com.flxrs.dankchat.data.repo.chat.ChatMessageRepository
 import com.flxrs.dankchat.data.repo.emote.SevenTVCosmeticsRepository
+import com.flxrs.dankchat.data.repo.emote.SevenTVPersonalEmotesRepository
 import com.flxrs.dankchat.data.twitch.message.PrivMessage
 import com.flxrs.dankchat.data.twitch.message.SystemMessageType
 import com.flxrs.dankchat.di.DispatchersProvider
@@ -47,6 +48,7 @@ class ChatViewModel(
     private val chatMessageRepository: ChatMessageRepository,
     chatMessageMapper: ChatMessageMapper,
     private val sevenTVCosmeticsRepository: SevenTVCosmeticsRepository,
+    private val sevenTVPersonalEmotesRepository: SevenTVPersonalEmotesRepository,
     private val helixApiClient: HelixApiClient,
     private val authDataStore: AuthDataStore,
     private val preferenceStore: DankChatPreferenceStore,
@@ -82,6 +84,8 @@ class ChatViewModel(
                     val userId = (item.message as? PrivMessage)?.userId ?: return@forEach
                     if (requested.add(userId)) {
                         sevenTVCosmeticsRepository.prefetch(viewModelScope, userId)
+                        // Other senders' personal emotes render in their own messages, so their sets are warmed too
+                        sevenTVPersonalEmotesRepository.prefetch(viewModelScope, userId)
                     }
                 }
             }

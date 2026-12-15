@@ -9,6 +9,7 @@ import com.flxrs.dankchat.data.repo.IgnoresRepository
 import com.flxrs.dankchat.data.repo.channel.ChannelRepository
 import com.flxrs.dankchat.data.repo.chat.UserStateRepository
 import com.flxrs.dankchat.data.repo.data.DataRepository
+import com.flxrs.dankchat.data.repo.emote.SevenTVCosmeticsRepository
 import com.flxrs.dankchat.data.twitch.badge.Badge
 import com.flxrs.dankchat.preferences.DankChatPreferenceStore
 import com.flxrs.dankchat.utils.DateTimeUtils.asParsedZonedDateTime
@@ -16,6 +17,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.koin.core.annotation.KoinViewModel
@@ -35,6 +37,7 @@ class UserPopupViewModel(
     private val highlightsRepository: HighlightsRepository,
     private val ignoresRepository: IgnoresRepository,
     private val userStateRepository: UserStateRepository,
+    private val sevenTVCosmeticsRepository: SevenTVCosmeticsRepository,
     private val preferenceStore: DankChatPreferenceStore,
 ) : ViewModel() {
     private val _state = MutableStateFlow<UserPopupUiState?>(null)
@@ -43,6 +46,18 @@ class UserPopupViewModel(
 
     private var currentParams: UserPopupStateParams? = null
     private var loadJob: Job? = null
+
+    init {
+        // The 7TV badge is not an IRC tag: it resolves through the cosmetics cache, so the card refreshes
+        // once the prefetch lands
+        viewModelScope.launch {
+            sevenTVCosmeticsRepository.version.drop(1).collect {
+                val params = currentParams ?: return@collect
+                val popupState = _state.value?.popupState as? UserPopupState.Success ?: return@collect
+                emitState(params, popupState)
+            }
+        }
+    }
 
     fun show(params: UserPopupStateParams) {
         currentParams = params
@@ -78,10 +93,22 @@ class UserPopupViewModel(
         params: UserPopupStateParams,
         popupState: UserPopupState,
     ) {
+        val badges =
+            if (popupState is UserPopupState.Success) {
+                sevenTVCosmeticsRepository.prefetch(viewModelScope, popupState.userId)
+                val sevenTVBadge = sevenTVCosmeticsRepository.getCached(popupState.userId)?.badgeUrl
+                if (sevenTVBadge != null && params.badges.none { it is Badge.SevenTVBadge }) {
+                    params.badges + Badge.SevenTVBadge(url = sevenTVBadge, title = null, badgeTag = null, badgeInfo = null)
+                } else {
+                    params.badges
+                }
+            } else {
+                params.badges
+            }
         _state.value = UserPopupUiState(
             popupState = popupState,
             channel = params.channel,
-            badges = params.badges,
+            badges = badges,
             isOwnUser = params.targetUserId != null && preferenceStore.userIdString == params.targetUserId,
             ignoresHighlights = highlightsRepository.isUserHighlightsIgnored(params.targetUserName),
         )

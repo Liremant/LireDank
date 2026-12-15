@@ -25,6 +25,8 @@ import com.flxrs.dankchat.data.twitch.badge.BadgeSet
 import com.flxrs.dankchat.data.twitch.badge.BadgeVersion
 import com.flxrs.dankchat.data.twitch.emote.ChatMessageEmote
 import com.flxrs.dankchat.data.twitch.emote.ChatMessageEmoteType
+import com.flxrs.dankchat.data.twitch.emote.EmoteType
+import com.flxrs.dankchat.data.twitch.emote.GenericEmote
 import com.flxrs.dankchat.data.twitch.message.EmoteWithPositions
 import com.flxrs.dankchat.data.twitch.message.Message
 import com.flxrs.dankchat.data.twitch.message.PrivMessage
@@ -62,6 +64,9 @@ internal class EmoteRepositoryTest {
     lateinit var sevenTVCosmeticsRepository: SevenTVCosmeticsRepository
 
     @MockK(relaxed = true)
+    lateinit var sevenTVPersonalEmotesRepository: SevenTVPersonalEmotesRepository
+
+    @MockK(relaxed = true)
     lateinit var homiesBadgesRepository: HomiesBadgesRepository
 
     @MockK(relaxed = true)
@@ -78,6 +83,8 @@ internal class EmoteRepositoryTest {
         every { chatSettings.current() } returns ChatSettings()
         every { homiesBadgesRepository.badges } returns MutableStateFlow(emptyMap())
         every { sevenTVCosmeticsRepository.getCached(any()) } returns null
+        every { sevenTVPersonalEmotesRepository.getCached(any()) } returns null
+        every { sevenTVPersonalEmotesRepository.version } returns MutableStateFlow(0)
         every { dispatchersProvider.default } returns Dispatchers.Default
         coEvery { sevenTVApiClient.getSevenTVChannelEmotes(any()) } returns Result.success(null)
     }
@@ -587,6 +594,27 @@ internal class EmoteRepositoryTest {
                 authorId = "73697410".toUserId(),
             )
         assertEquals(expected = listOf("newpet"), actual = codes.map { it.code })
+    }
+
+    @Test
+    fun `a sender's own personal emotes render in their messages`() = runBlocking {
+        every { sevenTVPersonalEmotesRepository.getCached("999".toUserId()) } returns
+            listOf(
+                GenericEmote(
+                    code = "foreignpet",
+                    url = "https://cdn.7tv.app/emote/emote-2/4x.webp",
+                    lowResUrl = "https://cdn.7tv.app/emote/emote-2/2x.webp",
+                    id = "emote-2",
+                    scale = 1,
+                    emoteType = EmoteType.PersonalSevenTVEmote(creator = "owner".toDisplayName(), baseName = null),
+                ),
+            )
+
+        val stranger = emoteRepository.parse3rdPartyEmotes("hi foreignpet", "forsen".toUserName(), authorId = "999".toUserId())
+        assertEquals(expected = listOf("foreignpet"), actual = stranger.map { it.code })
+
+        val other = emoteRepository.parse3rdPartyEmotes("hi foreignpet", "forsen".toUserName(), authorId = "73697410".toUserId())
+        assertEquals(expected = emptyList<String>(), actual = other.map { it.code })
     }
 
     private fun ownerUserDto() = SevenTVUserDto(

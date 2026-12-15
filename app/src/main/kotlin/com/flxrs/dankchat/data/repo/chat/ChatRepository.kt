@@ -91,10 +91,17 @@ class ChatRepository(
         val split = input.split(" ")
         if (split.size > 2 && (split[0] == "/w" || split[0] == ".w") && split[1].isNotBlank()) {
             val message = input.substring(4 + split[1].length)
-            val emotes = emoteRepository.parse3rdPartyEmotes(message, WhisperMessage.WHISPER_CHANNEL, withTwitch = true)
             val userState = userStateRepository.userState.value
             val name = authDataStore.userName ?: return
             val displayName = userState.displayName ?: return
+            // Our own message, so the account's personal emotes are allowed to render here
+            val emotes =
+                emoteRepository.parse3rdPartyEmotes(
+                    message = message,
+                    channel = WhisperMessage.WHISPER_CHANNEL,
+                    withTwitch = true,
+                    authorId = userState.userId,
+                )
             val fakeMessage =
                 WhisperMessage(
                     userId = userState.userId,

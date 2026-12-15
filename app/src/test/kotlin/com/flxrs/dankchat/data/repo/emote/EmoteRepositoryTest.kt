@@ -2,10 +2,23 @@ package com.flxrs.dankchat.data.repo.emote
 
 import com.flxrs.dankchat.data.api.helix.HelixApiClient
 import com.flxrs.dankchat.data.api.seventv.SevenTVApiClient
+import com.flxrs.dankchat.data.api.seventv.dto.SevenTVEmoteDataDto
+import com.flxrs.dankchat.data.api.seventv.dto.SevenTVEmoteDto
+import com.flxrs.dankchat.data.api.seventv.dto.SevenTVEmoteFileDto
+import com.flxrs.dankchat.data.api.seventv.dto.SevenTVEmoteHostDto
+import com.flxrs.dankchat.data.api.seventv.dto.SevenTVEmoteOwnerDto
+import com.flxrs.dankchat.data.api.seventv.dto.SevenTVEmoteSetDto
+import com.flxrs.dankchat.data.api.seventv.dto.SevenTVEmoteSetFlags
+import com.flxrs.dankchat.data.api.seventv.dto.SevenTVEmoteSetRefDto
+import com.flxrs.dankchat.data.api.seventv.dto.SevenTVUserDataDto
+import com.flxrs.dankchat.data.api.seventv.dto.SevenTVUserDto
+import com.flxrs.dankchat.data.api.seventv.eventapi.SevenTVEventMessage
 import com.flxrs.dankchat.data.irc.IrcMessage
 import com.flxrs.dankchat.data.repo.channel.ChannelRepository
 import com.flxrs.dankchat.data.repo.emote.SevenTVCosmeticsRepository
 import com.flxrs.dankchat.data.repo.homies.HomiesBadgesRepository
+import com.flxrs.dankchat.data.toDisplayName
+import com.flxrs.dankchat.data.toUserId
 import com.flxrs.dankchat.data.toUserName
 import com.flxrs.dankchat.data.twitch.badge.Badge
 import com.flxrs.dankchat.data.twitch.badge.BadgeSet
@@ -491,6 +504,123 @@ internal class EmoteRepositoryTest {
             "@badge-info=;badges=;color=#00BCD4;display-name=Chatter;emotes=;id=badge-message;room-id=1;user-id=$userId :chatter!chatter@chatter.tmi.twitch.tv PRIVMSG #forsen :hi chat"
         return assertIs<PrivMessage>(Message.parse(IrcMessage.parse(raw)) { null })
     }
+
+    // --- personal 7TV emote ownership tests ---
+
+    @Test
+    fun `personal emote renders only in the owner's messages`() = runBlocking {
+        coEvery { sevenTVApiClient.getSevenTVChannelEmotes(any()) } returns Result.success(ownerUserDto())
+        coEvery { sevenTVApiClient.getSevenTVEmoteSet("personal-set") } returns
+            Result.success(
+                SevenTVEmoteSetDto(
+                    id = "personal-set",
+                    name = "Personal",
+                    emotes = listOf(personalEmoteDto()),
+                ),
+            )
+        emoteRepository.refreshSevenTVPersonalEmotes("73697410".toUserId())
+
+        val ownerCodes =
+            emoteRepository.parse3rdPartyEmotes(
+                message = "hi capoo",
+                channel = "forsen".toUserName(),
+                authorId = "73697410".toUserId(),
+            )
+        assertEquals(expected = listOf("capoo"), actual = ownerCodes.map { it.code })
+
+        val strangerCodes =
+            emoteRepository.parse3rdPartyEmotes(
+                message = "hi capoo",
+                channel = "forsen".toUserName(),
+                authorId = "999".toUserId(),
+            )
+        assertEquals(expected = emptyList<String>(), actual = strangerCodes.map { it.code })
+    }
+
+    @Test
+    fun `owner lookup without an author id never resolves personal emotes`() = runBlocking {
+        coEvery { sevenTVApiClient.getSevenTVChannelEmotes(any()) } returns Result.success(ownerUserDto())
+        coEvery { sevenTVApiClient.getSevenTVEmoteSet("personal-set") } returns
+            Result.success(SevenTVEmoteSetDto(id = "personal-set", name = "Personal", emotes = listOf(personalEmoteDto())))
+        emoteRepository.refreshSevenTVPersonalEmotes("73697410".toUserId())
+
+        val codes = emoteRepository.parse3rdPartyEmotes(message = "hi capoo", channel = "forsen".toUserName())
+
+        assertEquals(expected = emptyList<String>(), actual = codes.map { it.code })
+    }
+
+    @Test
+    fun `personal emote set refreshes from its live update event`() = runBlocking {
+        coEvery { sevenTVApiClient.getSevenTVChannelEmotes(any()) } returns Result.success(ownerUserDto())
+        coEvery { sevenTVApiClient.getSevenTVEmoteSet("personal-set") } returns
+            Result.success(SevenTVEmoteSetDto(id = "personal-set", name = "Personal", emotes = listOf(personalEmoteDto())))
+        emoteRepository.refreshSevenTVPersonalEmotes("73697410".toUserId())
+
+        // A channel set event must not touch the personal list
+        emoteRepository.updateSevenTVPersonalEmotes(
+            SevenTVEventMessage.EmoteSetUpdated(
+                emoteSetId = "some-channel-set",
+                actorName = "a".toDisplayName(),
+                added = listOf(personalEmoteDto(name = "ignored")),
+                removed = emptyList(),
+                updated = emptyList(),
+            ),
+        )
+        assertEquals(
+            expected = listOf("capoo"),
+            actual = emoteRepository.parse3rdPartyEmotes("ignored capoo", "forsen".toUserName(), authorId = "73697410".toUserId()).map { it.code },
+        )
+
+        emoteRepository.updateSevenTVPersonalEmotes(
+            SevenTVEventMessage.EmoteSetUpdated(
+                emoteSetId = "personal-set",
+                actorName = "a".toDisplayName(),
+                added = listOf(personalEmoteDto(name = "newpet", id = "emote-2")),
+                removed = listOf(SevenTVEventMessage.EmoteSetUpdated.RemovedEmote(id = "emote-1", name = "capoo")),
+                updated = emptyList(),
+            ),
+        )
+        val codes =
+            emoteRepository.parse3rdPartyEmotes(
+                message = "capoo newpet",
+                channel = "forsen".toUserName(),
+                authorId = "73697410".toUserId(),
+            )
+        assertEquals(expected = listOf("newpet"), actual = codes.map { it.code })
+    }
+
+    private fun ownerUserDto() = SevenTVUserDto(
+        id = "7tv-user",
+        user =
+            SevenTVUserDataDto(
+                id = "7tv-user",
+                connections = emptyList(),
+                emoteSets = listOf(SevenTVEmoteSetRefDto(id = "personal-set", flags = SevenTVEmoteSetFlags.PERSONAL)),
+            ),
+        emoteSet = null,
+    )
+
+    private fun personalEmoteDto(
+        name: String = "capoo",
+        id: String = "emote-1",
+    ) = SevenTVEmoteDto(
+        id = id,
+        name = name,
+        flags = 0,
+        data =
+            SevenTVEmoteDataDto(
+                listed = true,
+                animated = true,
+                flags = 0,
+                host =
+                    SevenTVEmoteHostDto(
+                        url = "//cdn.7tv.app/emote/emote-1",
+                        files = listOf(SevenTVEmoteFileDto(name = "4x.webp", format = "WEBP"), SevenTVEmoteFileDto(name = "2x.webp", format = "WEBP")),
+                    ),
+                owner = SevenTVEmoteOwnerDto(displayName = "owner".toDisplayName()),
+                baseName = name,
+            ),
+    )
 
     companion object {
         // Captured from #forsen via recent-messages, Twitch kept the double space after ">dart"

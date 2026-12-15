@@ -23,6 +23,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.koin.core.annotation.Single
@@ -52,6 +53,11 @@ class ChannelDataCoordinator(
     val globalLoadingState: StateFlow<GlobalLoadingState> = _globalLoadingState.asStateFlow()
 
     init {
+        scope.launch {
+            // Personal emotes change without any channel event, already rendered messages must be re-parsed
+            dataRepository.personalEmotes().drop(1).collect { chatMessageRepository.reparseAllEmotesAndBadges() }
+        }
+
         scope.launch {
             dataRepository.dataUpdateEvents.collect { event ->
                 when (event) {

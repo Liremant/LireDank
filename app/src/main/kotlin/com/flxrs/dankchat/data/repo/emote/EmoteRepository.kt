@@ -92,6 +92,12 @@ class EmoteRepository(
      */
     private val personalEmotes = MutableStateFlow<List<GenericEmote>>(emptyList())
 
+    /** Twitch user id of the account whose personal emotes are loaded, their emotes render in their messages only. */
+    private val personalEmotesUserId = MutableStateFlow<UserId?>(null)
+
+    /** 7TV set id backing [personalEmotes], so live updates can be matched to it. */
+    private val sevenTvPersonalEmoteSetId = MutableStateFlow<String?>(null)
+
     private val globalEmoteState = MutableStateFlow(GlobalEmoteState())
     private val channelEmoteStates = ConcurrentHashMap<UserName, MutableStateFlow<ChannelEmoteState>>()
 
@@ -147,13 +153,15 @@ class EmoteRepository(
         message: String,
         channel: UserName,
         withTwitch: Boolean = false,
+        authorId: UserId? = null,
     ): List<ChatMessageEmote> {
         val emoteMap = getOrBuildEmoteMap(channel, withTwitch)
+        val personalMap = personalEmotesFor(authorId)
 
         // Single pass through words
         return buildList {
             message.forEachWord { word, startIndex ->
-                emoteMap[word]?.let { emote ->
+                (personalMap[word] ?: emoteMap[word])?.let { emote ->
                     this +=
                         ChatMessageEmote(
                             position = startIndex..startIndex + word.length,
@@ -215,14 +223,20 @@ class EmoteRepository(
             globalState.twitchEmotes.associateByTo(map) { it.code }
             channelState.twitchEmotes.associateByTo(map) { it.code }
         }
-        // The signed-in account's personal emotes win over everything else, matching Chatterino's lookup order
-        personalEmotes.value.associateByTo(map) { it.code }
-
+        // Personal emotes are the account's own and never enter the shared map, they are looked up per
+        // message author so they cannot shadow a channel emote for anybody else
         if (!withTwitch) {
             cachedEmoteMaps[channel] = CachedEmoteMap(globalState, channelState, personalEmotes.value, map)
         }
 
         return map
+    }
+
+    /** Personal emotes resolve only for the account that owns them, other authors fall back to the shared map. */
+    private fun personalEmotesFor(authorId: UserId?): Map<String, GenericEmote> {
+        val personal = personalEmotes.value
+        if (authorId == null || authorId != personalEmotesUserId.value || personal.isEmpty()) return emptyMap()
+        return personal.associateBy { it.code }
     }
 
     suspend fun parseEmotesAndBadges(message: Message): Message {
@@ -255,6 +269,7 @@ class EmoteRepository(
             parseNonTwitchEmotes(
                 message = appendedSpaceAdjustedMessage,
                 channel = channel,
+                authorId = message.badgeData?.userId,
                 excludeCodes = twitchEmoteCodes,
                 hasBits = hasBits,
             )
@@ -716,21 +731,59 @@ class EmoteRepository(
                 ?.id
         if (personalSetId == null) {
             personalEmotes.value = emptyList()
+            personalEmotesUserId.value = null
+            sevenTvPersonalEmoteSetId.value = null
             return@withContext
         }
 
+        // Subscribe before the fetch so changes made while the set loads are not missed
+        onPersonalEmoteSetResolved?.invoke(personalSetId)
+        // Marked early: a live update racing the fetch must be matched, the fetch overwrites it right after
+        sevenTvPersonalEmoteSetId.value = personalSetId
+
         val set = sevenTVApiClient.getSevenTVEmoteSet(personalSetId).getOrNull() ?: return@withContext
-        personalEmotes.value =
-            set.emotes.orEmpty().mapNotNull { emote ->
-                parseSevenTVEmote(
-                    emote,
-                    EmoteType.PersonalSevenTVEmote(emote.data?.owner?.displayName, emote.data?.baseName?.takeIf { emote.name != it }),
-                )
-            }
+        personalEmotesUserId.value = userId
+        personalEmotes.value = set.toPersonalEmotes()
     }
+
+    /** Live updates for the personal set arrive through the 7TV event api, wired up by [DataRepository]. */
+    internal var onPersonalEmoteSetResolved: (suspend (String) -> Unit)? = null
+
+    /** The account's personal emote list, observed to re-parse already rendered messages when it changes. */
+    val personalEmoteList: Flow<List<GenericEmote>> get() = personalEmotes
+
+    /** The signed-in account's personal 7TV set, so live emote_set.update events can be matched to it. */
+    fun getPersonalSevenTVEmoteSetId(): String? = sevenTvPersonalEmoteSetId.value
+
+    /** Applies a live update to the personal set; ignored for any other set. */
+    suspend fun updateSevenTVPersonalEmotes(event: SevenTVEventMessage.EmoteSetUpdated) = withContext(dispatchersProvider.default) {
+        if (event.emoteSetId != sevenTvPersonalEmoteSetId.value) return@withContext
+
+        val current = personalEmotes.value.associateByTo(LinkedHashMap()) { it.code }
+        val removedIds = event.removed.mapTo(mutableSetOf()) { it.id }
+        current.values.removeAll { it.id in removedIds }
+        event.updated.forEach { change ->
+            current.values.filter { it.id == change.id }.forEach { current.remove(it.code) }
+        }
+        event.added.forEach { dto ->
+            val emote = parseSevenTVEmote(dto, personalEmoteType(dto)) ?: return@forEach
+            current.values.filter { it.id == emote.id }.forEach { current.remove(it.code) }
+            current[emote.code] = emote
+        }
+        personalEmotes.value = current.values.toList()
+    }
+
+    private fun SevenTVEmoteSetDto.toPersonalEmotes(): List<GenericEmote> = emotes.orEmpty().mapNotNull { emote -> parseSevenTVEmote(emote, personalEmoteType(emote)) }
+
+    private fun personalEmoteType(emote: SevenTVEmoteDto) = EmoteType.PersonalSevenTVEmote(
+        creator = emote.data?.owner?.displayName,
+        baseName = emote.data?.baseName?.takeIf { emote.name != it },
+    )
 
     suspend fun clearSevenTVPersonalEmotes() {
         personalEmotes.value = emptyList()
+        personalEmotesUserId.value = null
+        sevenTvPersonalEmoteSetId.value = null
     }
 
     suspend fun setSevenTVEmotes(
@@ -873,10 +926,12 @@ class EmoteRepository(
     private fun parseNonTwitchEmotes(
         message: String,
         channel: UserName,
+        authorId: UserId?,
         excludeCodes: Set<String>,
         hasBits: Boolean,
     ): Pair<List<ChatMessageEmote>, List<ChatMessageEmote>> {
         val emoteMap = getOrBuildEmoteMap(channel, withTwitch = false)
+        val personalMap = personalEmotesFor(authorId)
         val cheermoteSets = if (hasBits) {
             channelEmoteStates[channel]?.value?.cheermoteSets.orEmpty()
         } else {
@@ -911,7 +966,7 @@ class EmoteRepository(
                 }
             }
             if (!matchedCheermote && word !in excludeCodes) {
-                emoteMap[word]?.let { emote ->
+                (personalMap[word] ?: emoteMap[word])?.let { emote ->
                     thirdPartyEmotes +=
                         ChatMessageEmote(
                             position = startIndex..startIndex + word.length,

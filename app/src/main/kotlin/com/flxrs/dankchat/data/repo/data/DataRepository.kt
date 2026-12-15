@@ -19,6 +19,7 @@ import com.flxrs.dankchat.data.repo.RecentUploadsRepository
 import com.flxrs.dankchat.data.repo.emote.EmoteRepository
 import com.flxrs.dankchat.data.repo.emote.Emotes
 import com.flxrs.dankchat.data.twitch.badge.toBadgeSets
+import com.flxrs.dankchat.data.twitch.emote.GenericEmote
 import com.flxrs.dankchat.di.DispatchersProvider
 import com.flxrs.dankchat.preferences.chat.ChatSettingsDataStore
 import com.flxrs.dankchat.preferences.chat.VisibleThirdPartyEmotes
@@ -63,6 +64,11 @@ class DataRepository(
     private val serviceEventChannel = Channel<ServiceEvent>(Channel.BUFFERED)
 
     init {
+        // The personal set is resolved lazily by EmoteRepository, the event api must follow it
+        emoteRepository.onPersonalEmoteSetResolved = { setId ->
+            sevenTVEventApiClient.subscribeEmoteSet(setId)
+        }
+
         scope.launch {
             sevenTVEventApiClient.messages.collect { event ->
                 when (event) {
@@ -82,6 +88,12 @@ class DataRepository(
                     }
 
                     is SevenTVEventMessage.EmoteSetUpdated -> {
+                        // The account's own personal set is not tied to any channel, so match it first
+                        if (event.emoteSetId == emoteRepository.getPersonalSevenTVEmoteSetId()) {
+                            emoteRepository.updateSevenTVPersonalEmotes(event)
+                            return@collect
+                        }
+
                         val channel = emoteRepository.getChannelForSevenTVEmoteSet(event.emoteSetId) ?: return@collect
                         emoteRepository.updateSevenTVEmotes(channel, event)
                         _dataUpdateEvents.emit(DataUpdateEventMessage.EmoteSetUpdated(channel, event))
@@ -98,6 +110,9 @@ class DataRepository(
     fun clearDataLoadingFailures() = _dataLoadingFailures.update { emptySet() }
 
     fun getEmotes(channel: UserName): Flow<Emotes> = emoteRepository.getEmotes(channel)
+
+    /** Personal emote changes are not channel scoped, messages need a re-parse whenever the list changes. */
+    fun personalEmotes(): Flow<List<GenericEmote>> = emoteRepository.personalEmoteList
 
     fun createFlowsIfNecessary(channels: List<UserName>) = emoteRepository.createFlowsIfNecessary(channels)
 

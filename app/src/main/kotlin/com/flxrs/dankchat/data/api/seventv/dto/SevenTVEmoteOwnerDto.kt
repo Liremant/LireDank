@@ -8,5 +8,6 @@ import kotlinx.serialization.Serializable
 @Keep
 @Serializable
 data class SevenTVEmoteOwnerDto(
+    @SerialName(value = "id") val id: String? = null,
     @SerialName(value = "display_name") val displayName: DisplayName?,
 )

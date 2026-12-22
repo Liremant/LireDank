@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,6 +39,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -75,6 +77,12 @@ data class EmoteDimensions(
 )
 
 /**
+ * Text measurer shared by every chat row, so text shaping of repeated messages and fallback emote
+ * labels is cached across rows instead of each row owning an empty cache.
+ */
+val LocalChatTextMeasurer = compositionLocalOf<TextMeasurer?> { null }
+
+/**
  * Text with badges, emotes and spacers in placeholders sized by [knownDimensions]. The images are drawn by [inlineImages]
  * instead of being composed, and taps on an emote go to [onEmoteClick].
  */
@@ -99,7 +107,7 @@ internal fun TextWithMeasuredInlineContent(
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val placeholders = remember(knownDimensions, text, density) { buildPlaceholders(knownDimensions, text, density) }
-    val textMeasurer = rememberTextMeasurer(cacheSize = 0)
+    val textMeasurer = LocalChatTextMeasurer.current ?: rememberTextMeasurer(cacheSize = 0)
     val coroutineScope = rememberCoroutineScope()
 
     val paintedName =

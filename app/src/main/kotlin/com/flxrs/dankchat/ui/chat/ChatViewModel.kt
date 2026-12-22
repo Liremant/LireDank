@@ -79,15 +79,21 @@ class ChatViewModel(
         // mapped. Off the main thread and de-duplicated, because a busy channel emits on every message.
         viewModelScope.launch(dispatchersProvider.default) {
             val requested = HashSet<UserId>()
+            var scannedSize = 0
+            var scannedFirstId: String? = null
             chat.collect { items ->
-                items.forEach { item ->
-                    val userId = (item.message as? PrivMessage)?.userId ?: return@forEach
+                // Walk only the newly appended tail; a changed head (trim/prepend) falls back to a full scan
+                val start = if (items.size >= scannedSize && items.firstOrNull()?.message?.id == scannedFirstId) scannedSize else 0
+                for (index in start until items.size) {
+                    val userId = (items[index].message as? PrivMessage)?.userId ?: continue
                     if (requested.add(userId)) {
                         sevenTVCosmeticsRepository.prefetch(viewModelScope, userId)
                         // Other senders' personal emotes render in their own messages, so their sets are warmed too
                         sevenTVPersonalEmotesRepository.prefetch(viewModelScope, userId)
                     }
                 }
+                scannedSize = items.size
+                scannedFirstId = items.firstOrNull()?.message?.id
             }
         }
     }
@@ -120,8 +126,8 @@ class ChatViewModel(
                 // that row is redone - invalidating the whole cache on every resolved user stalled the main thread.
                 val paintKey =
                     (item.message as? PrivMessage)?.userId?.let { sevenTVCosmeticsRepository.getCached(it)?.paint?.hashCode() } ?: 0
-                val cacheKey =
-                    (if (altBg) item.alternateMappingCacheKey else item.mappingCacheKey) + paintKey
+                val baseKey = if (altBg) item.alternateMappingCacheKey else item.mappingCacheKey
+                val cacheKey = if (paintKey == 0) baseKey else "$baseKey|$paintKey"
 
                 val mapped =
                     mappingCache.getOrMap(cacheKey) {

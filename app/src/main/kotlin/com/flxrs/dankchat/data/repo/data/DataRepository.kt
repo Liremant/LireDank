@@ -114,6 +114,9 @@ class DataRepository(
     /** Personal emote changes are not channel scoped, messages need a re-parse whenever the list changes. */
     fun personalEmotes(): Flow<List<GenericEmote>> = emoteRepository.personalEmoteList
 
+    /** Senders whose 7TV personal emote set resolved/changed; only their messages need a re-parse. */
+    fun personalEmoteChanges(): Flow<UserId> = emoteRepository.personalEmoteChanges
+
     fun createFlowsIfNecessary(channels: List<UserName>) = emoteRepository.createFlowsIfNecessary(channels)
 
     suspend fun getChannelFollowers(

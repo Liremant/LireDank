@@ -599,15 +599,16 @@ internal class EmoteRepositoryTest {
     @Test
     fun `a sender's own personal emotes render in their messages`() = runBlocking {
         every { sevenTVPersonalEmotesRepository.getCached("999".toUserId()) } returns
-            listOf(
-                GenericEmote(
-                    code = "foreignpet",
-                    url = "https://cdn.7tv.app/emote/emote-2/4x.webp",
-                    lowResUrl = "https://cdn.7tv.app/emote/emote-2/2x.webp",
-                    id = "emote-2",
-                    scale = 1,
-                    emoteType = EmoteType.PersonalSevenTVEmote(creator = "owner".toDisplayName(), baseName = null),
-                ),
+            mapOf(
+                "foreignpet" to
+                    GenericEmote(
+                        code = "foreignpet",
+                        url = "https://cdn.7tv.app/emote/emote-2/4x.webp",
+                        lowResUrl = "https://cdn.7tv.app/emote/emote-2/2x.webp",
+                        id = "emote-2",
+                        scale = 1,
+                        emoteType = EmoteType.PersonalSevenTVEmote(creator = "owner".toDisplayName(), baseName = null),
+                    ),
             )
 
         val stranger = emoteRepository.parse3rdPartyEmotes("hi foreignpet", "forsen".toUserName(), authorId = "999".toUserId())

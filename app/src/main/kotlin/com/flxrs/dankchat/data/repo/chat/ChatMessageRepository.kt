@@ -1,5 +1,6 @@
 package com.flxrs.dankchat.data.repo.chat
 
+import com.flxrs.dankchat.data.UserId
 import com.flxrs.dankchat.data.UserName
 import com.flxrs.dankchat.data.chat.ChatItem
 import com.flxrs.dankchat.data.twitch.message.AutomodMessage
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.core.annotation.Single
 import java.util.concurrent.ConcurrentHashMap
@@ -213,21 +215,109 @@ class ChatMessageRepository(
     }
 
     suspend fun reparseAllEmotesAndBadges() = withContext(dispatchersProvider.default) {
-        messages.values
-            .map { flow ->
-                async {
-                    flow.update { items ->
-                        items.map { item ->
-                            // Unchanged messages keep their tag so mapping caches and compose keys survive
-                            when (val reparsed = messageProcessor.reparseEmotesAndBadges(item.message)) {
-                                item.message -> item
-                                else -> item.copy(tag = item.tag + 1, message = reparsed)
+        requestReparse(all = true, authorId = null)
+    }
+
+    /** Re-parses only that sender's messages, for personal emote sets that resolve after the row was mapped. */
+    suspend fun reparseAuthorEmotesAndBadges(authorId: UserId) = withContext(dispatchersProvider.default) {
+        requestReparse(all = false, authorId = authorId)
+    }
+
+    private val reparseLock = Any()
+    private var reparseRunning = false
+    private var reparseAllQueued = false
+    private val reparseAuthors = HashSet<UserId>()
+
+    private suspend fun requestReparse(
+        all: Boolean,
+        authorId: UserId?,
+    ) {
+        synchronized(reparseLock) {
+            if (all) {
+                reparseAllQueued = true
+            } else if (authorId != null) {
+                reparseAuthors += authorId
+            }
+            if (reparseRunning) return
+            reparseRunning = true
+        }
+        drainReparse()
+    }
+
+    /** Runs queued reparse requests until none are left; caller must have set [reparseRunning]. */
+    private suspend fun drainReparse() {
+        try {
+            while (true) {
+                val runAll: Boolean
+                val authors: Set<UserId>
+                synchronized(reparseLock) {
+                    runAll = reparseAllQueued
+                    authors = reparseAuthors.toSet()
+                    reparseAllQueued = false
+                    reparseAuthors.clear()
+                }
+                if (!runAll && authors.isEmpty()) {
+                    synchronized(reparseLock) { reparseRunning = false }
+                    return
+                }
+                reparseNow(if (runAll) null else authors)
+                val done =
+                    synchronized(reparseLock) {
+                        if (reparseAllQueued || reparseAuthors.isNotEmpty()) {
+                            false
+                        } else {
+                            reparseRunning = false
+                            true
+                        }
+                    }
+                if (done) return
+            }
+        } catch (t: Throwable) {
+            val hasPending =
+                synchronized(reparseLock) {
+                    reparseRunning = false
+                    reparseAllQueued || reparseAuthors.isNotEmpty()
+                }
+            // Cancellation (e.g. a cancelled channel load) must not strand coalesced requests
+            if (hasPending) launchPendingReparse()
+            throw t
+        }
+    }
+
+    private fun launchPendingReparse() {
+        scope.launch {
+            synchronized(reparseLock) {
+                if (reparseRunning) return@launch
+                reparseRunning = true
+            }
+            drainReparse()
+        }
+    }
+
+    private suspend fun reparseNow(authors: Set<UserId>?) {
+        withContext(dispatchersProvider.default) {
+            messages.values
+                .map { flow ->
+                    async {
+                        flow.update { items ->
+                            items.map { item ->
+                                if (authors != null && item.message.badgeData
+                                        ?.userId
+                                        ?.takeIf { it in authors } == null
+                                ) {
+                                    return@map item
+                                }
+                                // Unchanged messages keep their tag so mapping caches and compose keys survive
+                                when (val reparsed = messageProcessor.reparseEmotesAndBadges(item.message)) {
+                                    item.message -> item
+                                    else -> item.copy(tag = item.tag + 1, message = reparsed)
+                                }
                             }
                         }
                     }
-                }
-            }.awaitAll()
-        chatNotificationRepository.reparseAll()
+                }.awaitAll()
+            chatNotificationRepository.reparseAll(authors)
+        }
     }
 
     fun addSystemMessage(

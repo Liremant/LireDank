@@ -9,6 +9,7 @@ import coil3.annotation.ExperimentalCoilApi
 import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.gif.AnimatedImageDecoder
+import coil3.memory.MemoryCache
 import coil3.network.cachecontrol.CacheControlCacheStrategy
 import coil3.network.ktor3.KtorNetworkFetcherFactory
 import com.flxrs.dankchat.data.auth.AuthDataStore
@@ -97,6 +98,12 @@ class DankChatApplication :
             DiskCache
                 .Builder()
                 .directory(context.cacheDir.resolve("image_cache"))
+                .build()
+        }.memoryCache {
+            // Default is 25% of the heap, and largeHeap is on: cap it so decoded emotes leave room for chat
+            MemoryCache
+                .Builder()
+                .maxSizePercent(this, 0.15)
                 .build()
         }.components {
             // minSdk 30 guarantees AnimatedImageDecoder support (API 28+)

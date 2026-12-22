@@ -7,9 +7,12 @@ import com.flxrs.dankchat.data.api.seventv.dto.SevenTVEmoteSetFlags
 import com.flxrs.dankchat.data.twitch.emote.GenericEmote
 import com.flxrs.dankchat.di.DispatchersProvider
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.core.annotation.Single
@@ -26,13 +29,18 @@ class SevenTVPersonalEmotesRepository(
     private val sevenTVApiClient: SevenTVApiClient,
     private val dispatchersProvider: DispatchersProvider,
 ) {
-    private val cache = LruCache<UserId, List<GenericEmote>>(CACHE_SIZE)
+    private val cache = LruCache<UserId, Map<String, GenericEmote>>(CACHE_SIZE)
     private val inFlight = mutableSetOf<UserId>()
 
     private val _version = MutableStateFlow(0)
     val version: StateFlow<Int> = _version.asStateFlow()
 
-    fun getCached(userId: UserId): List<GenericEmote>? = synchronized(cache) { cache[userId] }
+    // Emits the sender whose personal set actually changed, so only their messages need a re-parse.
+    // An unbounded channel, not a dropping flow: a lost emit leaves that sender's emotes unrendered.
+    private val _changedUsers = Channel<UserId>(Channel.UNLIMITED)
+    val changedUsers: Flow<UserId> = _changedUsers.receiveAsFlow()
+
+    fun getCached(userId: UserId): Map<String, GenericEmote>? = synchronized(cache) { cache[userId] }
 
     /** Starts a lookup unless this user is already resolved or being fetched. Returns immediately. */
     fun prefetch(
@@ -48,19 +56,30 @@ class SevenTVPersonalEmotesRepository(
                 runCatching { withContext(dispatchersProvider.io) { fetch(userId) } }
                     .getOrNull()
                     .orEmpty()
-            synchronized(cache) {
-                cache.put(userId, emotes)
-                inFlight.remove(userId)
+            val changed =
+                synchronized(cache) {
+                    val previous = cache.get(userId)
+                    cache.put(userId, emotes)
+                    inFlight.remove(userId)
+                    previous != emotes
+                }
+            // Misses and unchanged sets must not trigger a re-parse of already rendered messages
+            if (changed && emotes.isNotEmpty()) {
                 _version.value++
+                _changedUsers.trySend(userId)
             }
         }
     }
 
-    private suspend fun fetch(userId: UserId): List<GenericEmote> {
-        val user = sevenTVApiClient.getSevenTVChannelEmotes(userId).getOrNull()?.user ?: return emptyList()
-        val personalSetId = user.emoteSets.firstOrNull { it.flags and SevenTVEmoteSetFlags.PERSONAL != 0L }?.id ?: return emptyList()
-        val set = sevenTVApiClient.getSevenTVEmoteSet(personalSetId).getOrNull() ?: return emptyList()
-        return set.emotes.orEmpty().mapNotNull { emote -> parseSevenTVEmote(emote, personalSevenTVEmoteType(emote)) }
+    // Kept as a code-indexed map: messages look up by word on every parse
+    private suspend fun fetch(userId: UserId): Map<String, GenericEmote> {
+        val user = sevenTVApiClient.getSevenTVChannelEmotes(userId).getOrNull()?.user ?: return emptyMap()
+        val personalSetId = user.emoteSets.firstOrNull { it.flags and SevenTVEmoteSetFlags.PERSONAL != 0L }?.id ?: return emptyMap()
+        val set = sevenTVApiClient.getSevenTVEmoteSet(personalSetId).getOrNull() ?: return emptyMap()
+        return set.emotes
+            .orEmpty()
+            .mapNotNull { emote -> parseSevenTVEmote(emote, personalSevenTVEmoteType(emote)) }
+            .associateBy { it.code }
     }
 
     private companion object {

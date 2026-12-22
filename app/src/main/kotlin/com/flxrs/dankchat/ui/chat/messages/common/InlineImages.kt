@@ -27,6 +27,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import coil3.PlatformContext
 import coil3.compose.LocalPlatformContext
@@ -59,7 +61,7 @@ internal fun rememberInlineImages(
     val emoteCoordinator = LocalEmoteAnimationCoordinator.current
     val isPageVisible = LocalChatPageVisible.current
     val baseHeightPx = with(LocalDensity.current) { emoteBaseHeight(fontSize).toPx().toInt() }
-    val textMeasurer = rememberTextMeasurer(cacheSize = 0)
+    val textMeasurer = LocalChatTextMeasurer.current ?: rememberTextMeasurer(cacheSize = 0)
     // Styled like a material Text, the code of an emote that failed to load stands in for it
     val textStyle = LocalTextStyle.current
     val fallbackStyle = textStyle.merge(color = textStyle.color.takeOrElse { LocalContentColor.current }, fontSize = fontSize.sp)
@@ -210,9 +212,7 @@ internal class InlineImages(
             }
 
             else -> {
-                val clip = Path().apply { addOutline(shape.createOutline(rect.size, layoutDirection, this@drawImage)) }
-                clip.translate(rect.topLeft)
-                clipPath(clip) { draw() }
+                clipPath(content.clipPathFor(rect, shape, layoutDirection, this)) { draw() }
             }
         }
     }
@@ -222,7 +222,43 @@ private sealed interface InlineImageContent {
     class Image(
         val drawable: Drawable,
         val clipShape: Shape?,
-    ) : InlineImageContent
+    ) : InlineImageContent {
+        // A shaped badge is drawn every frame while its row animates; rebuilding the outline each time
+        // allocates Path + Outline per badge per frame, so the last path is kept while the rect is unchanged
+        private var cachedClip: Path? = null
+        private var cachedClipRect: Rect? = null
+        private var cachedClipShape: Shape? = null
+        private var cachedClipDirection: LayoutDirection? = null
+        private var cachedClipDensity: Float = 0f
+
+        fun clipPathFor(
+            rect: Rect,
+            shape: Shape,
+            layoutDirection: LayoutDirection,
+            density: Density,
+        ): Path {
+            cachedClip?.let {
+                if (cachedClipRect == rect &&
+                    cachedClipShape == shape &&
+                    cachedClipDirection == layoutDirection &&
+                    cachedClipDensity == density.density
+                ) {
+                    return it
+                }
+            }
+            val path =
+                Path().apply {
+                    addOutline(shape.createOutline(rect.size, layoutDirection, density))
+                    translate(rect.topLeft)
+                }
+            cachedClip = path
+            cachedClipRect = rect
+            cachedClipShape = shape
+            cachedClipDirection = layoutDirection
+            cachedClipDensity = density.density
+            return path
+        }
+    }
 
     class Fallback(
         val layout: TextLayoutResult,

@@ -98,6 +98,9 @@ class EmoteRepository(
     /** 7TV set id backing [personalEmotes], so live updates can be matched to it. */
     private val sevenTvPersonalEmoteSetId = MutableStateFlow<String?>(null)
 
+    /** Code index of [personalEmotes], rebuilt only when the list identity changes. */
+    private var indexedPersonalEmotes: Pair<List<GenericEmote>, Map<String, GenericEmote>>? = null
+
     private val globalEmoteState = MutableStateFlow(GlobalEmoteState())
     private val channelEmoteStates = ConcurrentHashMap<UserName, MutableStateFlow<ChannelEmoteState>>()
 
@@ -234,15 +237,17 @@ class EmoteRepository(
 
     /** Personal emotes resolve for the account that owns them: our own watched set, or a cached set per author. */
     private fun personalEmotesFor(authorId: UserId?): Map<String, GenericEmote> {
-        if (authorId == null) return emptyMap()
-        val personal =
-            if (authorId == personalEmotesUserId.value) {
-                personalEmotes.value
-            } else {
-                sevenTVPersonalEmotesRepository.getCached(authorId).orEmpty()
-            }
-        if (personal.isEmpty()) return emptyMap()
-        return personal.associateBy { it.code }
+        if (authorId == null) return EMPTY_EMOTES
+        if (authorId != personalEmotesUserId.value) {
+            return sevenTVPersonalEmotesRepository.getCached(authorId) ?: EMPTY_EMOTES
+        }
+        val personal = personalEmotes.value
+        if (personal.isEmpty()) return EMPTY_EMOTES
+        val cached = indexedPersonalEmotes
+        if (cached != null && cached.first === personal) return cached.second
+        val map = personal.associateBy { it.code }
+        indexedPersonalEmotes = personal to map
+        return map
     }
 
     suspend fun parseEmotesAndBadges(message: Message): Message {
@@ -251,10 +256,11 @@ class EmoteRepository(
         val (messageString, channel, emotesWithPositions) = emoteData
 
         val withEmojiFix =
-            messageString.replace(
-                ESCAPE_TAG_REGEX,
-                ZERO_WIDTH_JOINER,
-            )
+            if (messageString.indexOf(ESCAPE_TAG) >= 0) {
+                messageString.replace(ESCAPE_TAG_REGEX, ZERO_WIDTH_JOINER)
+            } else {
+                messageString
+            }
 
         // Combined single-pass: find supplementary codepoint positions AND remove duplicate whitespace
         val (supplementaryCodePointPositions, duplicateSpaceAdjustedMessage, removedSpaces) = withEmojiFix.analyzeCodePoints()
@@ -755,9 +761,11 @@ class EmoteRepository(
     /** Live updates for the personal set arrive through the 7TV event api, wired up by [DataRepository]. */
     internal var onPersonalEmoteSetResolved: (suspend (String) -> Unit)? = null
 
-    /** The account's personal emote list plus any change to a cached sender set, observed to re-parse messages. */
-    val personalEmoteList: Flow<List<GenericEmote>>
-        get() = combine(personalEmotes, sevenTVPersonalEmotesRepository.version) { own, _ -> own }
+    /** The account's own personal emote list, observed to re-parse messages when it changes. */
+    val personalEmoteList: Flow<List<GenericEmote>> get() = personalEmotes
+
+    /** Senders whose cached personal set changed, their messages alone need a re-parse. */
+    val personalEmoteChanges: Flow<UserId> get() = sevenTVPersonalEmotesRepository.changedUsers
 
     /** The signed-in account's personal 7TV set, so live emote_set.update events can be matched to it. */
     fun getPersonalSevenTVEmoteSetId(): String? = sevenTvPersonalEmoteSetId.value
@@ -1296,6 +1304,8 @@ class EmoteRepository(
         private val ESCAPE_TAG = 0x000E0002.codePointAsString
         val ESCAPE_TAG_REGEX = "(?<!$ESCAPE_TAG)$ESCAPE_TAG".toRegex()
         const val ZERO_WIDTH_JOINER = 0x200D.toChar().toString()
+
+        private val EMPTY_EMOTES: Map<String, GenericEmote> = emptyMap()
 
         private val CHANNEL_EMOTE_TYPES = setOf("subscriptions", "bitstier", "follower")
 

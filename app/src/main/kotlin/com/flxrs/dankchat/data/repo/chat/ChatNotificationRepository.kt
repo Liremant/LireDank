@@ -1,8 +1,10 @@
 package com.flxrs.dankchat.data.repo.chat
 
+import com.flxrs.dankchat.data.UserId
 import com.flxrs.dankchat.data.UserName
 import com.flxrs.dankchat.data.chat.ChatItem
 import com.flxrs.dankchat.data.twitch.message.ModerationMessage
+import com.flxrs.dankchat.data.twitch.message.PrivMessage
 import com.flxrs.dankchat.data.twitch.message.WhisperMessage
 import com.flxrs.dankchat.di.DispatchersProvider
 import com.flxrs.dankchat.preferences.chat.ChatSettingsDataStore
@@ -56,23 +58,30 @@ class ChatNotificationRepository(
     val mentions: StateFlow<ImmutableList<ChatItem>> = _mentions
     val whispers: StateFlow<ImmutableList<ChatItem>> = _whispers
 
-    suspend fun reparseAll() {
+    suspend fun reparseAll(authors: Set<UserId>? = null) {
         _mentions.update { items ->
             items
-                .map {
-                    it.copy(
-                        tag = it.tag + 1,
-                        message = messageProcessor.reparseEmotesAndBadges(it.message),
-                    )
+                .map { item ->
+                    if (authors != null && item.message.badgeData
+                            ?.userId
+                            ?.takeIf { it in authors } == null
+                    ) {
+                        return@map item
+                    }
+                    // Unchanged messages keep their tag so compose keys survive, same as the main list
+                    when (val reparsed = messageProcessor.reparseEmotesAndBadges(item.message)) {
+                        item.message -> item
+                        else -> item.copy(tag = item.tag + 1, message = reparsed)
+                    }
                 }.toImmutableList()
         }
         _whispers.update { items ->
             items
-                .map {
-                    it.copy(
-                        tag = it.tag + 1,
-                        message = messageProcessor.reparseEmotesAndBadges(it.message),
-                    )
+                .map { item ->
+                    when (val reparsed = messageProcessor.reparseEmotesAndBadges(item.message)) {
+                        item.message -> item
+                        else -> item.copy(tag = item.tag + 1, message = reparsed)
+                    }
                 }.toImmutableList()
         }
     }

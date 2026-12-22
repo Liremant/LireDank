@@ -6,19 +6,29 @@ import android.graphics.drawable.Animatable
 import android.graphics.drawable.Drawable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import coil3.asDrawable
 import coil3.compose.LocalPlatformContext
 import coil3.imageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
+import com.flxrs.dankchat.ui.chat.emote.LocalChatPageVisible
 import com.flxrs.dankchat.ui.chat.emote.isAnimated
 import com.flxrs.dankchat.ui.chat.emote.setAnimationsRunning
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * Loads the textures of one painted nickname, keeping one bitmap of each current frame.
@@ -38,6 +48,14 @@ internal fun rememberPaintTextures(urls: List<String>): PaintTextures {
     val holder = remember(urls) { PaintTextures() }
     val animated = remember(urls) { mutableMapOf<String, Drawable>() }
     val drawables = remember(urls) { mutableMapOf<String, Drawable>() }
+
+    // Animated paints only tick while their chat page and app state are visible, like every other
+    // animated emote; backgrounded or off-screen pages otherwise request vsync forever
+    val isPageVisible = LocalChatPageVisible.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
+    val animatingState = remember(urls) { mutableStateOf(isPageVisible) }
+    SideEffect { animatingState.value = isPageVisible && lifecycleState.isAtLeast(Lifecycle.State.STARTED) }
 
     LaunchedEffect(urls) {
         holder.frames.keys.retainAll(urls.toSet())
@@ -65,17 +83,23 @@ internal fun rememberPaintTextures(urls: List<String>): PaintTextures {
                 }
             }
 
-            var lastDrawnAt = 0L
-            while (animated.isNotEmpty()) {
-                withFrameMillis { frameTimeMillis ->
-                    if (frameTimeMillis - lastDrawnAt >= FRAME_INTERVAL_MS) {
-                        lastDrawnAt = frameTimeMillis
-                        animated.forEach { (url, drawable) ->
-                            drawable.toFrame(holder, url, drawable.intrinsicWidth, drawable.intrinsicHeight)?.let { holder.frames[url] = it }
+            snapshotFlow { animatingState.value }
+                .distinctUntilChanged()
+                .collectLatest { animating ->
+                    animated.values.forEach { it.setAnimationsRunning(animating) }
+                    if (!animating) return@collectLatest
+                    var lastDrawnAt = 0L
+                    while (animated.isNotEmpty()) {
+                        withFrameMillis { frameTimeMillis ->
+                            if (frameTimeMillis - lastDrawnAt >= FRAME_INTERVAL_MS) {
+                                lastDrawnAt = frameTimeMillis
+                                animated.forEach { (url, drawable) ->
+                                    drawable.toFrame(holder, url, drawable.intrinsicWidth, drawable.intrinsicHeight)?.let { holder.frames[url] = it }
+                                }
+                            }
                         }
                     }
                 }
-            }
         } finally {
             // Runs on every effect exit: key change, leave-composition cancellation, or load failure
             drawables.values.forEach { it.setAnimationsRunning(false) }

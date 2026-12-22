@@ -59,6 +59,11 @@ class ChannelDataCoordinator(
         }
 
         scope.launch {
+            // A sender's personal set resolving only affects that sender's own rows
+            dataRepository.personalEmoteChanges().collect { authorId -> chatMessageRepository.reparseAuthorEmotesAndBadges(authorId) }
+        }
+
+        scope.launch {
             dataRepository.dataUpdateEvents.collect { event ->
                 when (event) {
                     is DataUpdateEventMessage.ActiveEmoteSetChanged -> {

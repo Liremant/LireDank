@@ -832,11 +832,25 @@ private val MESSAGE_GAP = 4.dp
 private val JUMP_SETTLE_WINDOW = 1.seconds
 private val HIGHLIGHT_CORNER_RADIUS = 6.dp
 
+private val HIGHLIGHT_SHAPE_NONE = RoundedCornerShape(0.dp)
+private val HIGHLIGHT_SHAPE_TOP = RoundedCornerShape(topStart = HIGHLIGHT_CORNER_RADIUS, topEnd = HIGHLIGHT_CORNER_RADIUS)
+private val HIGHLIGHT_SHAPE_BOTTOM = RoundedCornerShape(bottomStart = HIGHLIGHT_CORNER_RADIUS, bottomEnd = HIGHLIGHT_CORNER_RADIUS)
+private val HIGHLIGHT_SHAPE_BOTH =
+    RoundedCornerShape(
+        topStart = HIGHLIGHT_CORNER_RADIUS,
+        topEnd = HIGHLIGHT_CORNER_RADIUS,
+        bottomStart = HIGHLIGHT_CORNER_RADIUS,
+        bottomEnd = HIGHLIGHT_CORNER_RADIUS,
+    )
+
 private fun ChatMessageUiState.toHighlightShape(): Shape {
     if (!isHighlighted) return RectangleShape
-    val top = if (roundedTopCorners) HIGHLIGHT_CORNER_RADIUS else 0.dp
-    val bottom = if (roundedBottomCorners) HIGHLIGHT_CORNER_RADIUS else 0.dp
-    return RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
+    return when {
+        roundedTopCorners && roundedBottomCorners -> HIGHLIGHT_SHAPE_BOTH
+        roundedTopCorners -> HIGHLIGHT_SHAPE_TOP
+        roundedBottomCorners -> HIGHLIGHT_SHAPE_BOTTOM
+        else -> HIGHLIGHT_SHAPE_NONE
+    }
 }
 
 /**

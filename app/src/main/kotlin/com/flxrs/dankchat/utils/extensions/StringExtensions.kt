@@ -82,8 +82,13 @@ operator fun MatchResult.component2() = range
 // NaM 🙅🏻‍♂️ NaM Keepo Keepo NaM 🙅🏻‍♂️ NaM Keepo 🙅🏻‍♂️ Keepo NaM 🙅🏻‍♂️ Keepo 🙅🏻‍♂️ NaM Keepo NaM 🙅🏻‍♂️ 🙅🏻‍♂️ 🙅🏻‍♂️NaM
 // NaM🙅🏻‍♂️🙅🏻‍♂️🙅🏻‍♂️🙅🏻‍♂️🙅🏻‍♂️NaM Keepo 🙅🏻‍♂️🙅🏻‍♂️🙅🏻‍♂️🙅🏻‍♂️🙅🏻‍♂️ Keepo
 fun String.appendSpacesBetweenEmojiGroup(): Pair<String, List<Int>> {
-    // Fast path: if no chars at or above the lowest emoji codepoint (© = 0x00A9), skip regex entirely
-    if (all { it.code < 0x00A9 }) return this to emptyList()
+    // Fast path: every emoji the regex knows is ©, ® or at/above U+203C, so Latin/Cyrillic/symbol text skips the regex
+    val mightContainEmoji =
+        any { char ->
+            val code = char.code
+            code >= 0x203C || code == 0x00A9 || code == 0x00AE
+        }
+    if (!mightContainEmoji) return this to emptyList()
 
     val matches = emojiRegex.findAll(this).toList()
     if (matches.isEmpty()) {

@@ -8,6 +8,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -16,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TooltipState
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -25,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.core.layout.WindowSizeClass
@@ -38,6 +41,7 @@ import com.flxrs.dankchat.ui.chat.emote.EmoteInfoViewModel
 import com.flxrs.dankchat.ui.chat.message.MessageOptionsParams
 import com.flxrs.dankchat.ui.chat.message.MessageOptionsViewModel
 import com.flxrs.dankchat.ui.chat.message.MessageReplyAction
+import com.flxrs.dankchat.ui.chat.messages.common.LocalChatTextMeasurer
 import com.flxrs.dankchat.ui.chat.user.UserPopupStateParams
 import com.flxrs.dankchat.ui.chat.user.UserPopupViewModel
 import com.flxrs.dankchat.ui.main.input.ChatInputViewModel
@@ -203,44 +207,48 @@ fun ChatComposable(
         )
 
     Box(modifier = modifier.fillMaxSize()) {
-        ChatMessages(
-            viewModel = viewModel,
-            isPageVisible = isPageVisible,
-            scrollState = scrollState,
-            scrollToMessageId = scrollToMessageId,
-        ) { messages ->
-            ChatScreen(
-                messages = messages,
-                fontSize = displaySettings.fontSize,
-                callbacks = callbacks,
+        // One text measurer for all rows: text shaping is reused across rows and scroll re-entry
+        val chatTextMeasurer = rememberTextMeasurer(cacheSize = 16)
+        CompositionLocalProvider(LocalChatTextMeasurer provides chatTextMeasurer) {
+            ChatMessages(
+                viewModel = viewModel,
+                isPageVisible = isPageVisible,
                 scrollState = scrollState,
-                animateGifs = displaySettings.animateGifs,
-                fullscreenButtonOpacity = displaySettings.fullscreenButtonOpacity,
-                requireFullscreenExitConfirmation = displaySettings.requireFullscreenExitConfirmation,
-                fabAnchor = displaySettings.fabAnchor,
-                fabOffsetXFraction = displaySettings.fabOffsetXFraction,
-                fabOffsetYFraction = displaySettings.fabOffsetYFraction,
-                onFabPositionChange = viewModel::persistFabPosition,
-                modifier = Modifier.fillMaxSize(),
-                showInput = showInput,
-                isFullscreen = isFullscreen,
-                showFabs = showFabs,
-                onRecover = onRecover,
-                fabMenuCallbacks = fabMenuCallbacks,
-                showTheaterChatModeFab = showTheaterChatModeFab,
-                isTheaterChatDocked = isTheaterChatDocked,
-                onToggleTheaterChatMode = onToggleTheaterChatMode,
-                containerColor = containerColor,
-                contentPadding = contentPadding,
-                scrollModifier = scrollModifier,
-                onScrollToBottom = onScrollToBottom,
-                onScrollDirectionChange = onScrollDirectionChange,
                 scrollToMessageId = scrollToMessageId,
-                onScrollToMessageHandle = onScrollToMessageHandle,
-                recoveryFabTooltipState = recoveryFabTooltipState,
-                onTourAdvance = onTourAdvance,
-                onTourSkip = onTourSkip,
-            )
+            ) { messages ->
+                ChatScreen(
+                    messages = messages,
+                    fontSize = displaySettings.fontSize,
+                    callbacks = callbacks,
+                    scrollState = scrollState,
+                    animateGifs = displaySettings.animateGifs,
+                    fullscreenButtonOpacity = displaySettings.fullscreenButtonOpacity,
+                    requireFullscreenExitConfirmation = displaySettings.requireFullscreenExitConfirmation,
+                    fabAnchor = displaySettings.fabAnchor,
+                    fabOffsetXFraction = displaySettings.fabOffsetXFraction,
+                    fabOffsetYFraction = displaySettings.fabOffsetYFraction,
+                    onFabPositionChange = viewModel::persistFabPosition,
+                    modifier = Modifier.fillMaxSize(),
+                    showInput = showInput,
+                    isFullscreen = isFullscreen,
+                    showFabs = showFabs,
+                    onRecover = onRecover,
+                    fabMenuCallbacks = fabMenuCallbacks,
+                    showTheaterChatModeFab = showTheaterChatModeFab,
+                    isTheaterChatDocked = isTheaterChatDocked,
+                    onToggleTheaterChatMode = onToggleTheaterChatMode,
+                    containerColor = containerColor,
+                    contentPadding = contentPadding,
+                    scrollModifier = scrollModifier,
+                    onScrollToBottom = onScrollToBottom,
+                    onScrollDirectionChange = onScrollDirectionChange,
+                    scrollToMessageId = scrollToMessageId,
+                    onScrollToMessageHandle = onScrollToMessageHandle,
+                    recoveryFabTooltipState = recoveryFabTooltipState,
+                    onTourAdvance = onTourAdvance,
+                    onTourSkip = onTourSkip,
+                )
+            }
         }
 
         // Compact window heights (landscape phones) have no room for the banner, collapse it into
@@ -253,43 +261,65 @@ fun ChatComposable(
             }
         }
 
-        val pinnedState by pinnedMessageViewModel.uiState.collectAsStateWithLifecycle()
-        val expandedPinnedState = pinnedState as? PinnedMessageUiState.Expanded
-        // Keep the last expanded state around so the exit animation has content to render
-        val lastExpandedPinnedState = remember { mutableStateOf(expandedPinnedState) }
-        if (expandedPinnedState != null) {
-            lastExpandedPinnedState.value = expandedPinnedState
-        }
-        val bannerTopPadding = contentPadding.calculateTopPadding() + 4.dp
-        val bannerSlideOffsetPx = with(LocalDensity.current) { bannerTopPadding.roundToPx() }
-        // Outer visibility follows the toolbar and slides all the way off-screen so both move as
-        // one group, inner visibility follows the pin state and collapses in place
+        // The banner owns the pinned state read: its timer ticks 1 Hz and must not recompose the chat
+        PinnedBannerHost(
+            viewModel = pinnedMessageViewModel,
+            showPinnedMessage = showPinnedMessage,
+            isToolbarMenuOpen = isToolbarMenuOpen,
+            contentPadding = contentPadding,
+            fontSize = displaySettings.fontSize,
+            animateGifs = displaySettings.animateGifs,
+            callbacks = callbacks,
+        )
+    }
+}
+
+@Composable
+private fun BoxScope.PinnedBannerHost(
+    viewModel: PinnedMessageViewModel,
+    showPinnedMessage: Boolean,
+    isToolbarMenuOpen: Boolean,
+    contentPadding: PaddingValues,
+    fontSize: Float,
+    animateGifs: Boolean,
+    callbacks: ChatScreenCallbacks,
+) {
+    val pinnedState by viewModel.uiState.collectAsStateWithLifecycle()
+    val expandedPinnedState = pinnedState as? PinnedMessageUiState.Expanded
+    // Keep the last expanded state around so the exit animation has content to render
+    val lastExpandedPinnedState = remember { mutableStateOf(expandedPinnedState) }
+    if (expandedPinnedState != null) {
+        lastExpandedPinnedState.value = expandedPinnedState
+    }
+    val bannerTopPadding = contentPadding.calculateTopPadding() + 4.dp
+    val bannerSlideOffsetPx = with(LocalDensity.current) { bannerTopPadding.roundToPx() }
+    // Outer visibility follows the toolbar and slides all the way off-screen so both move as
+    // one group, inner visibility follows the pin state and collapses in place
+    AnimatedVisibility(
+        visible = showPinnedMessage,
+        modifier =
+            Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = bannerTopPadding)
+                .padding(horizontal = 8.dp),
+        enter = slideInVertically(initialOffsetY = { -(it + bannerSlideOffsetPx) }) + fadeIn(),
+        exit = slideOutVertically(targetOffsetY = { -(it + bannerSlideOffsetPx) }) + fadeOut(),
+    ) {
         AnimatedVisibility(
-            visible = showPinnedMessage,
-            modifier =
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = bannerTopPadding)
-                    .padding(horizontal = 8.dp),
-            enter = slideInVertically(initialOffsetY = { -(it + bannerSlideOffsetPx) }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { -(it + bannerSlideOffsetPx) }) + fadeOut(),
+            visible = expandedPinnedState != null && !isToolbarMenuOpen,
+            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
         ) {
-            AnimatedVisibility(
-                visible = expandedPinnedState != null && !isToolbarMenuOpen,
-                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
-            ) {
-                val bannerState = expandedPinnedState ?: lastExpandedPinnedState.value
-                if (bannerState != null) {
-                    PinnedMessageBanner(
-                        state = bannerState,
-                        fontSize = displaySettings.fontSize,
-                        animateGifs = displaySettings.animateGifs,
-                        callbacks = callbacks,
-                        onCollapse = pinnedMessageViewModel::toggleExpanded,
-                        onUnpin = pinnedMessageViewModel::unpin,
-                    )
-                }
+            val bannerState = expandedPinnedState ?: lastExpandedPinnedState.value
+            if (bannerState != null) {
+                PinnedMessageBanner(
+                    state = bannerState,
+                    fontSize = fontSize,
+                    animateGifs = animateGifs,
+                    callbacks = callbacks,
+                    onCollapse = viewModel::toggleExpanded,
+                    onUnpin = viewModel::unpin,
+                )
             }
         }
     }
